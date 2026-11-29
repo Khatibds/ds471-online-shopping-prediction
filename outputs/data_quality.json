@@ -1,0 +1,11 @@
+{
+  "original_rows": 12330,
+  "exact_duplicate_rows_removed": 125,
+  "rows_after_deduplication": 12205,
+  "missing_values_after_deduplication": 0,
+  "training_iqr_outlier_counts_retained": {
+    "Administrative_Duration": 691,
+    "ProductRelated_Duration": 560,
+    "PageValues": 1641
+  }
+}

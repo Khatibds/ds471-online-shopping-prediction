@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+DS471 Project.docx
+DS471 Project.pdf
+DS471_Assignment_Template_Original.docx
