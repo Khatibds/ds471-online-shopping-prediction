@@ -10,11 +10,13 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
 
+from train_models import feature_dictionary_frame
+
 
 PROJECT_DIR = Path(__file__).resolve().parent
 OUTPUT_DIR = PROJECT_DIR / "outputs"
-DEFAULT_TEMPLATE_PATH = PROJECT_DIR.parent / "DS471 Project.docx"
-BACKUP_PATH = PROJECT_DIR / "DS471_Assignment_Template_Original.docx"
+DEFAULT_TEMPLATE_PATH = PROJECT_DIR / "DS471 Project 1.docx"
+BACKUP_PATH = PROJECT_DIR / "DS471_Project_PreRevision.docx"
 
 
 def read_json(name):
@@ -29,7 +31,7 @@ def add_shading(cell, fill):
     tc_pr.append(shading)
 
 
-def format_table(table, header=True):
+def format_table(table, header=True, font_size=8.5):
     table.style = "Table Grid"
     for row_index, row in enumerate(table.rows):
         for cell in row.cells:
@@ -37,7 +39,7 @@ def format_table(table, header=True):
             for paragraph in cell.paragraphs:
                 paragraph.paragraph_format.space_after = Pt(1)
                 for run in paragraph.runs:
-                    run.font.size = Pt(8.5)
+                    run.font.size = Pt(font_size)
             if header and row_index == 0:
                 add_shading(cell, "1F4E78")
                 for paragraph in cell.paragraphs:
@@ -46,7 +48,7 @@ def format_table(table, header=True):
                         run.font.color.rgb = RGBColor(255, 255, 255)
 
 
-def add_table(document, headers, rows):
+def add_table(document, headers, rows, font_size=8.5):
     table = document.add_table(rows=1, cols=len(headers))
     for index, value in enumerate(headers):
         table.rows[0].cells[index].text = str(value)
@@ -54,7 +56,7 @@ def add_table(document, headers, rows):
         row = table.add_row()
         for index, value in enumerate(row_values):
             row.cells[index].text = str(value)
-    format_table(table)
+    format_table(table, font_size=font_size)
     document.add_paragraph()
     return table
 
@@ -75,11 +77,18 @@ def add_figure(document, filename, caption, width=6.1):
 
 def remove_assignment_body(document):
     body = document._element.body
+    for text_node in body.iter(qn("w:t")):
+        if (text_node.text or "").startswith(
+            "[Total Mark for this Assignment is "
+        ):
+            text_node.text = ""
+
     children = list(body)
     section_break_index = None
     for index, child in enumerate(children):
         if child.tag == qn("w:p") and child.find(".//" + qn("w:sectPr")) is not None:
             section_break_index = index
+            break
     if section_break_index is None:
         raise ValueError("The supplied document's cover-page section break was not found.")
 
@@ -115,18 +124,9 @@ def build_report(template_path):
     run.bold = True
     run.font.size = Pt(16)
     document.add_paragraph(
-        "Dataset: UCI Online Shoppers Purchasing Intention | "
-        "Task: Binary classification | Target: Revenue"
-    )
-    document.add_paragraph(
-        "Student name(s): ______________________________    "
-        "Student ID(s): ______________________________"
-    )
-    document.add_paragraph(
-        "CRN: ____________________    Group members: ____________________"
-    )
-    document.add_paragraph(
-        "GitHub repository: https://github.com/Khatibds/ds471-online-shopping-prediction"
+        "Problem type: supervised binary classification. The target is Revenue "
+        "(purchase/no purchase). GitHub repository: "
+        "https://github.com/Khatibds/ds471-online-shopping-prediction."
     )
 
     document.add_heading("1. Introduction", level=1)
@@ -138,7 +138,9 @@ def build_report(template_path):
         "2019). The goal is to compare interpretable linear classification, an ensemble of decision "
         "trees, and the mandatory neural network. "
         "Because purchase sessions are the minority class, model comparison emphasizes F1 and "
-        "ROC-AUC alongside accuracy, precision, and recall."
+        "ROC-AUC and PR-AUC alongside accuracy, precision, and recall. Code, notebook, data, and "
+        "reproducibility files are available at "
+        "https://github.com/Khatibds/ds471-online-shopping-prediction."
     )
 
     document.add_heading("2. Stage 1: Data Cleaning, Preparation and Exploration", level=1)
@@ -149,12 +151,61 @@ def build_report(template_path):
         "region, traffic type, visitor type, and weekend status."
     )
     document.add_paragraph(
+        "The feature table lists the source variables, engineered features, their data types, "
+        "and their meanings."
+    )
+    feature_rows = [
+        [
+            f"{row['Feature']} ({row['Type']})",
+            row["Meaning"],
+        ]
+        for _, row in feature_dictionary_frame().iterrows()
+    ]
+    add_table(
+        document,
+        ["Feature and type", "Meaning"],
+        feature_rows,
+        font_size=7.8,
+    )
+    document.add_paragraph(
         f"Data-quality checks found {quality['exact_duplicate_rows_removed']} exact duplicate rows, "
         f"which were removed before splitting. The cleaned dataset contains "
         f"{quality['rows_after_deduplication']:,} unique sessions and "
         f"{quality['missing_values_after_deduplication']} missing values. The observed data did "
         "not require imputation; median and most-frequent imputers remain in the fitted pipelines "
         "so any missing values in future inputs are handled consistently."
+    )
+    quality_rows = [
+        [
+            "Exact duplicates",
+            f"{quality['exact_duplicate_rows_removed']:,} rows",
+            "Removed before splitting",
+            "Prevents identical sessions from crossing partitions.",
+        ],
+        [
+            "Missing values",
+            f"{quality['missing_values_after_deduplication']:,} cells",
+            "No observed values imputed; fold-fitted imputers retained",
+            "The source has no missing values, but the pipeline handles future missing inputs.",
+        ],
+        [
+            "Integer-coded nominal inputs",
+            "OperatingSystems, Browser, Region, TrafficType",
+            "One-hot encoded",
+            "Numeric scaling would imply an artificial order between category IDs.",
+        ],
+        [
+            "Right-skewed nonnegative inputs",
+            "Counts, durations, PageValues",
+            "Log1p transform, then standardize",
+            "Reduces skew while retaining valid zero values.",
+        ],
+    ]
+    add_table(
+        document,
+        ["Issue", "Evidence", "Action", "Rationale"],
+        quality_rows,
+        font_size=7.5,
     )
     document.add_paragraph(
         f"The training partition is imbalanced, with purchases representing "
@@ -163,10 +214,10 @@ def build_report(template_path):
         "inflate performance if copies land in different splits."
     )
     document.add_paragraph(
-        "Month, VisitorType, and Weekend are categorical/binary inputs. Categorical variables use "
-        "one-hot encoding; numeric variables use median imputation and standardization. Scaling "
-        "supports Logistic Regression and the neural network. Random Forest does not require "
-        "scaling, but the common pipeline keeps preprocessing controlled and reproducible."
+        "Month, VisitorType, Weekend, OperatingSystems, Browser, Region, and TrafficType are "
+        "one-hot encoded. Nonnegative counts, durations, PageValues, and engineered duration/count "
+        "features use log1p before standardization. Remaining numeric features use median imputation "
+        "and standardization. All transformations are fitted within each training fold."
     )
     document.add_paragraph(
         "Four features were engineered: TotalPages, TotalDuration, ProductDurationPerPage "
@@ -189,94 +240,150 @@ def build_report(template_path):
     add_figure(
         document,
         "eda_patterns.png",
-        "Figure 2. Page values, exit rates, and purchase rate by month.",
+        "Figure 2. log1p(PageValues), exit rates, and purchase rate by month.",
+        width=5.2,
+    )
+    add_figure(
+        document,
+        "categorical_eda.png",
+        "Figure 3. Purchase rates by visitor type, weekend status, and special-day proximity.",
+        width=5.2,
+    )
+    add_figure(
+        document,
+        "correlation_heatmap.png",
+        "Figure 4. Correlations among numeric training-set features; coded categories are excluded.",
+        width=5.5,
     )
     document.add_paragraph(
-        "Training-set exploration shows an association between purchase outcome and PageValues, with "
-        "differences also visible for ExitRates and purchase rate by month. The Random Forest's "
-        "training-fitted impurity importance ranks PageValues, HasPageValue, ExitRates, and product "
-        "engagement measures highly. These are associations, not causal effects. PageValues "
-        "should be checked for availability at prediction time to avoid target leakage in a real "
-        "deployment."
+        "Training-set exploration compares purchase behavior across the target, PageValues, ExitRates, "
+        "month, visitor type, weekend status, and special-day proximity. The feature-importance plot "
+        "uses permutation on the validation set rather than impurity importance; values represent "
+        "changes in F1 when an input is shuffled. They are predictive associations, not causal effects. "
+        "PageValues should be checked for availability at prediction time to avoid target leakage."
     )
     add_figure(
         document,
         "feature_importance.png",
-        "Figure 3. Top Random Forest impurity-based feature importances, estimated from training data.",
+        "Figure 5. Random Forest validation permutation importance with repeat-to-repeat variation.",
+        width=5.2,
     )
 
     document.add_heading("3. Stage 2: Data Splitting", level=1)
     document.add_paragraph(
-        "A stratified 60/20/20 split was used for training, validation, and test. Stratification "
-        "keeps the minority purchase rate similar across the sets. This leaves enough data for "
-        "training and cross-validation while reserving independent validation and final test sets. "
-        "The test set was not used for hyperparameter selection."
+        "A stratified 60/20/20 split was used. With 12,205 unique sessions, this provides 7,323 "
+        "training rows for three-fold search and 2,441 rows each for validation and final testing. "
+        "Stratification keeps the minority purchase share comparable across partitions. Validation "
+        "supports neural-network epoch selection; the test set is reserved for one final evaluation."
     )
     split_rows = [
         [
             row["Set"],
             f"{int(row['Rows']):,}",
+            f"{int(row['Purchases']):,}",
+            f"{int(row['Non-purchases']):,}",
             f"{row['Purchase Rate']:.2%}",
         ]
         for _, row in splits.iterrows()
     ]
-    add_table(document, ["Set", "Sessions", "Purchase Rate"], split_rows)
+    add_table(
+        document,
+        ["Set", "Sessions", "Purchases", "Non-purchases", "Purchase rate"],
+        split_rows,
+    )
 
     document.add_heading("4. Stage 3: Model Selection and Development", level=1)
     document.add_paragraph(
-        "Logistic Regression is used as an interpretable linear baseline. Random Forest can model "
-        "nonlinear effects and interactions without assuming a linear decision boundary. The "
-        "64-32 multilayer perceptron is the required neural network and can represent nonlinear "
-        "relationships. The models and preprocessing use scikit-learn (Pedregosa et al., 2011). "
-        "Class weighting is used for the traditional classifiers to reduce the majority-class bias."
+        "Three complementary classifiers were selected. The purchase class is about 15.6% of "
+        "sessions, so all models use balanced training weights; model choice also considers "
+        "minority-class F1 and precision/recall, not accuracy alone. The implementations use "
+        "scikit-learn (Pedregosa et al., 2011)."
+    )
+    model_rows = [
+        [
+            "Logistic Regression",
+            "Interpretable linear baseline; tests whether transformed session metrics have useful additive signal.",
+            "class_weight=balanced",
+        ],
+        [
+            "Random Forest",
+            "Captures nonlinear effects and interactions; useful when purchase behavior is not linearly separable.",
+            "class_weight=balanced",
+        ],
+        [
+            "Neural Network (MLP)",
+            "Required nonlinear model; two candidate architectures are compared using training-fold cross-validation.",
+            "Balanced sample weights",
+        ],
+    ]
+    add_table(
+        document,
+        ["Model", "Dataset-specific rationale", "Imbalance treatment"],
+        model_rows,
+        font_size=8.0,
+    )
+    document.add_paragraph(
+        "The selected MLP layer sizes are a compact candidate architecture rather than a claim that "
+        "this is the only suitable network. Architecture, regularization strength, and learning rate "
+        "are selected by the same training-only cross-validation procedure."
     )
 
     document.add_heading("5. Stage 4: Training and Hyperparameter Optimization", level=1)
     document.add_paragraph(
-        "Logistic Regression and Random Forest were tuned with a grid search and three-fold "
-        "stratified cross-validation on the training set, using F1 as the selection metric. "
-        "Selected settings and scores are shown below."
+        "All three models were selected using three-fold stratified cross-validation on the "
+        "training set, with F1 as the selection metric. The tested search ranges and winning "
+        "settings are shown first; validation F1 and training-CV gaps are reported separately."
     )
-    hyper_rows = []
-    for model_name in ["Logistic Regression", "Random Forest"]:
-        result = search[model_name]
-        params = result["best_params"]
-        readable = "; ".join(
-            f"{key.replace('classifier__', '')}={value}" for key, value in params.items()
+    grid_rows = []
+    fit_rows = []
+    for model_name, result in search.items():
+        grid = "; ".join(
+            f"{key} in {values}"
+            for key, values in result["search_grid"].items()
         )
-        hyper_rows.append(
-            [
-                model_name,
-                readable,
-                f"{result['mean_train_cv_f1']:.4f}",
-                f"{result['best_cv_f1']:.4f}",
-                f"{validation[model_name]['f1']:.4f}",
-            ]
+        params = "; ".join(
+            f"{key}={value}" for key, value in result["best_params"].items()
         )
+        gap = result["mean_train_cv_f1"] - result["best_cv_f1"]
+        if gap >= 0.15:
+            fit_note = "Large training-CV gap; overfit signal"
+        elif gap >= 0.08:
+            fit_note = "Moderate training-CV gap; inspect curves"
+        else:
+            fit_note = "Small training-CV gap"
+        grid_rows.append([model_name, grid, params])
+        fit_rows.append([
+            model_name,
+            f"{result['mean_train_cv_f1']:.4f}",
+            f"{result['best_cv_f1']:.4f}",
+            f"{validation[model_name]['f1']:.4f}",
+            f"{gap:.4f}",
+            fit_note,
+        ])
     nn = search["Neural Network"]
-    hyper_rows.append(
-        [
-            "Neural Network",
-            "64-32 units; ReLU; Adam; alpha=0.001; learning rate=0.001; "
-            f"selected epoch={nn['selected_epoch']} (patience={nn['early_stopping_patience']})",
-            "N/A",
-            "N/A",
-            f"{validation['Neural Network']['f1']:.4f}",
-        ]
+    add_table(
+        document,
+        ["Model", "Parameters explored (training CV)", "Winning settings"],
+        grid_rows,
+        font_size=7.6,
     )
     add_table(
         document,
         [
             "Model",
-            "Selected settings",
             "Mean training-fold F1",
             "Best CV F1",
             "Validation F1",
+            "Gap",
+            "Fit assessment",
         ],
-        hyper_rows,
+        fit_rows,
+        font_size=7.8,
     )
     document.add_paragraph(
-        f"The neural network was trained for up to {nn['max_epochs']} epochs. Validation F1 "
+        f"The MLP grid selected architecture {nn['architecture']}, alpha={nn['alpha']}, and "
+        f"learning rate={nn['learning_rate']}. The selected MLP was then trained for up to "
+        f"{nn['max_epochs']} epochs with balanced sample weights. Validation F1 "
         f"selected epoch {nn['selected_epoch']}; training stopped at epoch {nn['stopped_epoch']} "
         f"after {nn['early_stopping_patience']} epochs without a better validation F1, and the best validation weights were "
         "restored. The curves show training loss continuing to fall while validation loss flattens "
@@ -286,23 +393,35 @@ def build_report(template_path):
     add_figure(
         document,
         "neural_network_learning_curves.png",
-        "Figure 4. Neural-network training/validation loss and F1 by epoch; dashed line marks the selected epoch.",
+        "Figure 6. Neural-network training/validation loss and F1 by epoch; dashed line marks the selected epoch.",
+        width=5.2,
     )
+    rf_search = search["Random Forest"]
+    rf_gap = rf_search["mean_train_cv_f1"] - rf_search["best_cv_f1"]
     document.add_paragraph(
-        "Random Forest has a large mean training-fold versus cross-validation F1 gap, indicating "
-        "that fully grown trees fit training folds very closely. Its validation and test F1 are "
-        "closer to each other, but additional depth/leaf-size regularization and repeated "
-        "cross-validation would be appropriate before deployment."
+        f"The Random Forest search was constrained to depths {rf_search['search_grid']['max_depth']} "
+        f"and minimum leaf sizes {rf_search['search_grid']['min_samples_leaf']} to limit the "
+        f"previously observed overfit. Its remaining training-CV F1 gap is {rf_gap:.4f}; this is "
+        "reported as a fit diagnostic rather than hidden by test-set tuning. Further repeated "
+        "cross-validation would be needed to assess stability."
     )
 
     document.add_heading("6. Stage 5: Final Evaluation and Model Comparison", level=1)
     document.add_paragraph(
         "The final models were evaluated once on the held-out test set. F1 balances precision and "
-        "recall for the minority purchase class; ROC-AUC measures ranking quality over thresholds. "
-        "Accuracy is included but should not be interpreted alone because most sessions do not "
-        "result in purchases."
+        "recall for the minority purchase class; ROC-AUC measures ranking over thresholds, and "
+        "average precision (PR-AUC) is included because purchases are uncommon. All models use "
+        "the same default 0.5 threshold. Accuracy is not interpreted alone."
     )
-    metric_headers = ["Model", "Accuracy", "Precision", "Recall", "F1", "ROC-AUC"]
+    metric_headers = [
+        "Model",
+        "Accuracy",
+        "Precision",
+        "Recall",
+        "F1",
+        "ROC-AUC",
+        "PR-AUC",
+    ]
     metric_rows = [
         [
             row["Model"],
@@ -311,50 +430,77 @@ def build_report(template_path):
             f"{row['recall']:.4f}",
             f"{row['f1']:.4f}",
             f"{row['roc_auc']:.4f}",
+            f"{row['pr_auc']:.4f}",
         ]
         for _, row in comparison.iterrows()
     ]
-    add_table(document, metric_headers, metric_rows)
+    add_table(document, metric_headers, metric_rows, font_size=7.8)
     add_figure(
         document,
         "roc_curves.png",
-        "Figure 5. ROC curves on the held-out test set.",
-        width=5.8,
-    )
-    add_figure(
-        document,
-        "random_forest_confusion_matrix.png",
-        "Figure 6. Random Forest test confusion matrix.",
+        "Figure 7. ROC curves on the held-out test set.",
         width=4.8,
     )
+    for model_name, filename, figure_number in [
+        ("Logistic Regression", "logistic_regression_confusion_matrix.png", 8),
+        ("Random Forest", "random_forest_confusion_matrix.png", 9),
+        ("Neural Network", "neural_network_confusion_matrix.png", 10),
+    ]:
+        add_figure(
+            document,
+            filename,
+            f"Figure {figure_number}. {model_name} confusion matrix on the held-out test set.",
+            width=3.4,
+        )
 
     best = comparison.loc[comparison["f1"].idxmax()]
     logistic = comparison.loc[comparison["Model"] == "Logistic Regression"].iloc[0]
+    random_forest = comparison.loc[comparison["Model"] == "Random Forest"].iloc[0]
     neural = comparison.loc[comparison["Model"] == "Neural Network"].iloc[0]
+    best_roc = comparison.loc[comparison["roc_auc"].idxmax()]
+    best_pr = comparison.loc[comparison["pr_auc"].idxmax()]
+    test_positives = int(
+        splits.loc[splits["Set"] == "Test", "Purchases"].iloc[0]
+    )
     document.add_heading("7. Discussion", level=1)
     document.add_paragraph(
-        f"Random Forest achieved the highest test F1 ({best['f1']:.4f}) and ROC-AUC "
-        f"({best['roc_auc']:.4f}), making it the strongest overall model in this experiment. "
-        f"Logistic Regression obtained the highest recall ({logistic['recall']:.4f}), which may "
-        "be preferable when missing a likely purchase is especially costly. The Neural Network "
-        f"achieved precision {neural['precision']:.4f}, but its recall and F1 were lower than "
-        "Random Forest at the default decision threshold."
+        f"{best['Model']} had the highest test F1 ({best['f1']:.4f}); "
+        f"{best_roc['Model']} had the highest ROC-AUC ({best_roc['roc_auc']:.4f}) and "
+        f"{best_pr['Model']} had the highest PR-AUC ({best_pr['pr_auc']:.4f}). "
+        f"The Neural Network matched Random Forest recall ({neural['recall']:.4f}) but had "
+        f"lower precision ({neural['precision']:.4f} vs. {random_forest['precision']:.4f}), "
+        f"leaving its F1 lower by {random_forest['f1'] - neural['f1']:.4f}. "
+        "With 382 test purchases and one held-out split, this small gap may reflect sampling "
+        "variability, model capacity, or score distributions at the shared 0.5 threshold; it "
+        "does not establish that the neural network is inherently inferior. Class weighting "
+        "and training-only hyperparameter selection were used, but repeated stratified "
+        "evaluation and threshold tuning are needed before drawing that conclusion."
     )
     document.add_paragraph(
-        "The findings are limited by the single random split, the historical dataset, use of a "
-        "default 0.5 probability threshold, and the possible prediction-time availability of "
-        "PageValues. Before practical deployment, verify feature timing, assess calibration, "
-        "choose a threshold based on business costs, and evaluate on newer data."
+        f"The test partition contains {test_positives} purchases. The F1 differences are "
+        f"{random_forest['f1'] - logistic['f1']:+.4f} for Random Forest versus Logistic "
+        f"Regression and {random_forest['f1'] - neural['f1']:+.4f} versus the Neural Network. "
+        "Because evaluation uses one held-out split and no confidence intervals, these gaps "
+        "do not establish statistical superiority. Logistic Regression remains a simpler, "
+        "interpretable alternative; Random Forest has the strongest ranking metrics in this run."
+    )
+    document.add_paragraph(
+        "Limitations include the historical single-dataset sample, a single train/validation/test "
+        "split, the default 0.5 threshold, and the possible prediction-time unavailability of "
+        "PageValues. Before deployment, verify feature timing, assess calibration and threshold "
+        "costs, and evaluate on newer data and repeated stratified splits."
     )
 
     document.add_heading("8. Conclusion and Future Work", level=1)
     document.add_paragraph(
-        "The project completed data cleaning, exploratory analysis, stratified splitting, feature "
-        "engineering, development of three classifiers, hyperparameter optimization, neural-network "
-        "learning-curve analysis, and independent test evaluation. Random Forest is the best "
-        "performer by test F1 and ROC-AUC in this run; Logistic Regression provides the highest "
-        "recall. Future work should further regularize Random Forest, assess repeated splits, "
-        "calibrate probabilities, tune a business-relevant threshold, and verify feature availability."
+        f"The best model by test F1 in this run was {best['Model']} ({best['f1']:.4f}); "
+        f"{best_roc['Model']} provided the highest ROC-AUC ({best_roc['roc_auc']:.4f}) and "
+        f"{best_pr['Model']} provided the highest PR-AUC ({best_pr['pr_auc']:.4f}). "
+        "The class-weighted MLP provides a distinct "
+        f"precision/recall trade-off (F1 {neural['f1']:.4f}), while Logistic Regression remains "
+        f"the interpretable baseline (F1 {logistic['f1']:.4f}). Results are specific to this split. "
+        "Future work should use repeated evaluation, probability calibration, and business-cost "
+        "threshold selection."
     )
 
     document.add_heading("References and Project Materials", level=1)
@@ -382,7 +528,7 @@ def build_report(template_path):
 
     document.save(template_path)
     print(f"Saved completed report into provided template: {template_path}")
-    print(f"Original template backup: {BACKUP_PATH}")
+    print(f"Pre-revision backup: {BACKUP_PATH}")
 
 
 if __name__ == "__main__":

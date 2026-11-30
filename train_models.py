@@ -13,6 +13,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     ConfusionMatrixDisplay,
     accuracy_score,
+    average_precision_score,
     confusion_matrix,
     f1_score,
     log_loss,
@@ -21,10 +22,12 @@ from sklearn.metrics import (
     roc_auc_score,
     roc_curve,
 )
+from sklearn.inspection import permutation_importance
 from sklearn.model_selection import GridSearchCV, train_test_split
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
+from sklearn.utils.class_weight import compute_sample_weight
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -32,6 +35,55 @@ DATA_PATH = BASE_DIR / "online_shoppers_intention.csv"
 OUTPUT_DIR = BASE_DIR / "outputs"
 OUTPUT_DIR.mkdir(exist_ok=True)
 sns.set_theme(style="whitegrid")
+
+CATEGORICAL_FEATURES = [
+    "Month",
+    "VisitorType",
+    "Weekend",
+    "OperatingSystems",
+    "Browser",
+    "Region",
+    "TrafficType",
+]
+LOG_TRANSFORM_FEATURES = [
+    "Administrative",
+    "Administrative_Duration",
+    "Informational",
+    "Informational_Duration",
+    "ProductRelated",
+    "ProductRelated_Duration",
+    "PageValues",
+    "TotalPages",
+    "TotalDuration",
+    "ProductDurationPerPage",
+]
+FEATURE_DICTIONARY = {
+    "Administrative": ("Count", "Administrative pages viewed in the session."),
+    "Administrative_Duration": ("Continuous (seconds)", "Time spent on administrative pages."),
+    "Informational": ("Count", "Informational pages viewed in the session."),
+    "Informational_Duration": ("Continuous (seconds)", "Time spent on informational pages."),
+    "ProductRelated": ("Count", "Product-related pages viewed in the session."),
+    "ProductRelated_Duration": ("Continuous (seconds)", "Time spent on product-related pages."),
+    "BounceRates": ("Continuous (rate)", "Share of page visits that were bounces."),
+    "ExitRates": ("Continuous (rate)", "Average exit rate for pages viewed in the session."),
+    "PageValues": ("Continuous", "UCI page-value measure for pages visited before purchase."),
+    "SpecialDay": ("Continuous (0-1)", "Proximity to a special day."),
+    "Month": ("Categorical", "Calendar month of the session."),
+    "OperatingSystems": ("Categorical code", "Code identifying the operating system."),
+    "Browser": ("Categorical code", "Code identifying the browser."),
+    "Region": ("Categorical code", "Code identifying the geographic region."),
+    "TrafficType": ("Categorical code", "Code identifying the traffic source type."),
+    "VisitorType": ("Categorical", "New, returning, or other visitor category."),
+    "Weekend": ("Binary", "Whether the session occurred on a weekend."),
+    "Revenue": ("Binary target", "Whether the session resulted in a purchase."),
+    "TotalPages": ("Count (engineered)", "Sum of administrative, informational, and product pages."),
+    "TotalDuration": ("Continuous (seconds, engineered)", "Sum of the three page-duration fields."),
+    "ProductDurationPerPage": (
+        "Continuous (seconds, engineered)",
+        "Product-related duration divided by product pages; zero when none were viewed.",
+    ),
+    "HasPageValue": ("Binary (engineered)", "Whether PageValues is greater than zero."),
+}
 
 
 def load_and_engineer():
@@ -71,13 +123,39 @@ def load_and_engineer():
     return df
 
 
+def feature_dictionary_frame():
+    return pd.DataFrame(
+        [
+            {"Feature": feature, "Type": feature_type, "Meaning": meaning}
+            for feature, (feature_type, meaning) in FEATURE_DICTIONARY.items()
+        ]
+    )
+
+
 def make_preprocessor(X):
-    categorical = ["Month", "VisitorType", "Weekend"]
-    numeric = [column for column in X.columns if column not in categorical]
+    categorical = [column for column in CATEGORICAL_FEATURES if column in X]
+    log_transformed = [
+        column for column in LOG_TRANSFORM_FEATURES if column in X
+    ]
+    numeric = [
+        column
+        for column in X.columns
+        if column not in categorical and column not in log_transformed
+    ]
 
     numeric_pipeline = Pipeline(
         steps=[
             ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+        ]
+    )
+    log_numeric_pipeline = Pipeline(
+        steps=[
+            ("imputer", SimpleImputer(strategy="median")),
+            (
+                "log1p",
+                FunctionTransformer(np.log1p, feature_names_out="one-to-one"),
+            ),
             ("scaler", StandardScaler()),
         ]
     )
@@ -90,6 +168,7 @@ def make_preprocessor(X):
     preprocessor = ColumnTransformer(
         transformers=[
             ("numeric", numeric_pipeline, numeric),
+            ("log_numeric", log_numeric_pipeline, log_transformed),
             ("categorical", categorical_pipeline, categorical),
         ]
     )
@@ -103,16 +182,19 @@ def plot_target_distribution(df):
     ax.set_title("Target Distribution")
     ax.set_xlabel("Revenue")
     ax.set_ylabel("Session Count")
+    for container in ax.containers:
+        ax.bar_label(container)
     fig.tight_layout()
     fig.savefig(OUTPUT_DIR / "target_distribution.png", dpi=200)
     plt.close(fig)
 
 
 def plot_eda(df):
+    plot_data = df.assign(LogPageValues=np.log1p(df["PageValues"]))
     fig, axes = plt.subplots(1, 3, figsize=(16, 4))
-    sns.boxplot(data=df, x="Revenue", y="PageValues", ax=axes[0])
+    sns.boxplot(data=plot_data, x="Revenue", y="LogPageValues", ax=axes[0])
     axes[0].set_xticks([0, 1], ["No purchase", "Purchase"])
-    axes[0].set_title("Page Values by Outcome")
+    axes[0].set_title("log1p(PageValues) by Outcome")
 
     sns.boxplot(data=df, x="Revenue", y="ExitRates", ax=axes[1])
     axes[1].set_xticks([0, 1], ["No purchase", "Purchase"])
@@ -138,16 +220,67 @@ def plot_eda(df):
     plt.close(fig)
 
 
+def plot_categorical_eda(df):
+    eda = df.copy()
+    eda["SpecialDayBand"] = np.where(
+        eda["SpecialDay"] > 0, "Near special day", "No special day"
+    )
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.5))
+    for column, ax, title in [
+        ("VisitorType", axes[0], "Purchase Rate by Visitor Type"),
+        ("Weekend", axes[1], "Purchase Rate by Weekend"),
+        ("SpecialDayBand", axes[2], "Purchase Rate by Special-Day Proximity"),
+    ]:
+        sns.barplot(
+            data=eda,
+            x=column,
+            y="Revenue",
+            estimator=np.mean,
+            errorbar=None,
+            ax=ax,
+        )
+        ax.set_title(title)
+        ax.set_ylabel("Purchase rate")
+        ax.tick_params(axis="x", rotation=25)
+    fig.tight_layout()
+    fig.savefig(OUTPUT_DIR / "categorical_eda.png", dpi=200)
+    plt.close(fig)
+
+
+def plot_correlation_heatmap(df):
+    excluded = set(CATEGORICAL_FEATURES)
+    numeric = df.drop(columns=list(excluded & set(df.columns)))
+    correlation = numeric.corr(method="spearman", numeric_only=True)
+    fig, ax = plt.subplots(figsize=(11, 9))
+    sns.heatmap(
+        correlation,
+        cmap="vlag",
+        center=0,
+        square=True,
+        linewidths=0.25,
+        ax=ax,
+    )
+    ax.set_title("Training-Set Numeric Spearman Correlations")
+    fig.tight_layout()
+    fig.savefig(OUTPUT_DIR / "correlation_heatmap.png", dpi=200)
+    plt.close(fig)
+
+
+def calculate_metrics(y_true, predictions, probabilities):
+    return {
+        "accuracy": accuracy_score(y_true, predictions),
+        "precision": precision_score(y_true, predictions, zero_division=0),
+        "recall": recall_score(y_true, predictions, zero_division=0),
+        "f1": f1_score(y_true, predictions, zero_division=0),
+        "roc_auc": roc_auc_score(y_true, probabilities),
+        "pr_auc": average_precision_score(y_true, probabilities),
+    }
+
+
 def evaluate(name, model, X_test, y_test):
     probabilities = model.predict_proba(X_test)[:, 1]
     predictions = model.predict(X_test)
-    metrics = {
-        "accuracy": accuracy_score(y_test, predictions),
-        "precision": precision_score(y_test, predictions, zero_division=0),
-        "recall": recall_score(y_test, predictions, zero_division=0),
-        "f1": f1_score(y_test, predictions, zero_division=0),
-        "roc_auc": roc_auc_score(y_test, probabilities),
-    }
+    metrics = calculate_metrics(y_test, predictions, probabilities)
 
     cm = confusion_matrix(y_test, predictions)
     disp = ConfusionMatrixDisplay(
@@ -181,6 +314,8 @@ def train():
     training_eda["Revenue"] = y_train
     plot_target_distribution(training_eda)
     plot_eda(training_eda)
+    plot_categorical_eda(training_eda)
+    plot_correlation_heatmap(training_eda)
     outlier_counts = {}
     for column in [
         "Administrative_Duration",
@@ -206,6 +341,16 @@ def train():
         {
             "Set": ["Training", "Validation", "Test"],
             "Rows": [len(X_train), len(X_validation), len(X_test)],
+            "Purchases": [
+                int(y_train.sum()),
+                int(y_validation.sum()),
+                int(y_test.sum()),
+            ],
+            "Non-purchases": [
+                int((y_train == 0).sum()),
+                int((y_validation == 0).sum()),
+                int((y_test == 0).sum()),
+            ],
             "Purchase Rate": [
                 y_train.mean(),
                 y_validation.mean(),
@@ -230,9 +375,23 @@ def train():
                 class_weight="balanced", random_state=42, n_jobs=-1
             ),
             {
-                "classifier__n_estimators": [100, 250],
-                "classifier__max_depth": [8, None],
-                "classifier__min_samples_leaf": [1, 3],
+                "classifier__n_estimators": [250, 400],
+                "classifier__max_depth": [8, 10, 12],
+                "classifier__min_samples_leaf": [3, 5, 10],
+            },
+        ),
+        "Neural Network": (
+            MLPClassifier(
+                random_state=42,
+                max_iter=150,
+                early_stopping=True,
+                n_iter_no_change=10,
+                validation_fraction=0.1,
+            ),
+            {
+                "classifier__hidden_layer_sizes": [(32,), (64, 32)],
+                "classifier__alpha": [0.001, 0.01],
+                "classifier__learning_rate_init": [0.001, 0.005],
             },
         ),
     }
@@ -240,6 +399,8 @@ def train():
     tuned_models = {}
     validation_metrics = {}
     search_summaries = {}
+    neural_best_params = None
+    neural_sample_weight = compute_sample_weight("balanced", y_train)
 
     for name, (classifier, parameter_grid) in models.items():
         pipeline = Pipeline(
@@ -254,24 +415,37 @@ def train():
             refit=True,
             return_train_score=True,
         )
-        search.fit(X_train, y_train)
-        tuned_models[name] = search.best_estimator_
+        fit_parameters = {}
+        if name == "Neural Network":
+            fit_parameters["classifier__sample_weight"] = neural_sample_weight
+        search.fit(X_train, y_train, **fit_parameters)
+
+        if name == "Neural Network":
+            neural_best_params = search.best_params_
+        else:
+            tuned_models[name] = search.best_estimator_
+
         best_index = search.best_index_
         search_summaries[name] = {
-            "best_params": search.best_params_,
-            "best_cv_f1": search.best_score_,
-            "mean_train_cv_f1": search.cv_results_["mean_train_score"][best_index],
+            "search_grid": {
+                key.replace("classifier__", ""): values
+                for key, values in parameter_grid.items()
+            },
+            "best_params": {
+                key.replace("classifier__", ""): value
+                for key, value in search.best_params_.items()
+            },
+            "best_cv_f1": float(search.best_score_),
+            "mean_train_cv_f1": float(
+                search.cv_results_["mean_train_score"][best_index]
+            ),
         }
 
         validation_probabilities = search.predict_proba(X_validation)[:, 1]
         validation_predictions = search.predict(X_validation)
-        validation_metrics[name] = {
-            "f1": f1_score(y_validation, validation_predictions),
-            "accuracy": accuracy_score(y_validation, validation_predictions),
-            "precision": precision_score(y_validation, validation_predictions, zero_division=0),
-            "recall": recall_score(y_validation, validation_predictions, zero_division=0),
-            "roc_auc": roc_auc_score(y_validation, validation_probabilities),
-        }
+        validation_metrics[name] = calculate_metrics(
+            y_validation, validation_predictions, validation_probabilities
+        )
 
     train_losses = []
     validation_losses = []
@@ -280,12 +454,14 @@ def train():
     X_train_processed = preprocessor.fit_transform(X_train)
     X_validation_processed = preprocessor.transform(X_validation)
 
+    if neural_best_params is None:
+        raise RuntimeError("Neural-network grid search did not return selected parameters.")
     mlp = MLPClassifier(
-        hidden_layer_sizes=(64, 32),
+        hidden_layer_sizes=neural_best_params["classifier__hidden_layer_sizes"],
         activation="relu",
         solver="adam",
-        alpha=0.001,
-        learning_rate_init=0.001,
+        alpha=neural_best_params["classifier__alpha"],
+        learning_rate_init=neural_best_params["classifier__learning_rate_init"],
         random_state=42,
     )
 
@@ -302,9 +478,14 @@ def train():
                 X_train_processed,
                 y_train,
                 classes=np.array([0, 1]),
+                sample_weight=neural_sample_weight,
             )
         else:
-            mlp.partial_fit(X_train_processed, y_train)
+            mlp.partial_fit(
+                X_train_processed,
+                y_train,
+                sample_weight=neural_sample_weight,
+            )
         train_losses.append(mlp.loss_)
 
         train_predictions = mlp.predict(X_train_processed)
@@ -337,32 +518,28 @@ def train():
     )
     neural_validation_probabilities = mlp.predict_proba(X_validation_processed)[:, 1]
     neural_validation_predictions = mlp.predict(X_validation_processed)
-    validation_metrics["Neural Network"] = {
-        "f1": f1_score(y_validation, neural_validation_predictions),
-        "accuracy": accuracy_score(y_validation, neural_validation_predictions),
-        "precision": precision_score(
-            y_validation, neural_validation_predictions, zero_division=0
-        ),
-        "recall": recall_score(
-            y_validation, neural_validation_predictions, zero_division=0
-        ),
-        "roc_auc": roc_auc_score(
-            y_validation, neural_validation_probabilities
-        ),
-    }
-    search_summaries["Neural Network"] = {
-        "architecture": "(64, 32)",
+    validation_metrics["Neural Network"] = calculate_metrics(
+        y_validation,
+        neural_validation_predictions,
+        neural_validation_probabilities,
+    )
+    search_summaries["Neural Network"].update({
+        "architecture": list(neural_best_params["classifier__hidden_layer_sizes"]),
         "activation": "relu",
         "solver": "adam",
-        "alpha": 0.001,
-        "learning_rate": 0.001,
+        "alpha": neural_best_params["classifier__alpha"],
+        "learning_rate": neural_best_params["classifier__learning_rate_init"],
         "max_epochs": max_epochs,
         "early_stopping_patience": patience,
         "selected_epoch": best_epoch,
         "stopped_epoch": len(train_losses),
         "best_validation_f1": best_validation_f1,
-        "selection": "best validation F1; patience-based early stopping",
-    }
+        "selection": (
+            "three-fold training CV for architecture/alpha/learning rate; "
+            "validation F1 for epoch selection"
+        ),
+        "class_weighting": "balanced sample weights",
+    })
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.5))
     axes[0].plot(train_losses, label="Training Loss")
@@ -385,19 +562,32 @@ def train():
     plt.close(fig)
 
     random_forest = tuned_models["Random Forest"]
-    feature_names = random_forest.named_steps["preprocessor"].get_feature_names_out()
+    permutation = permutation_importance(
+        random_forest,
+        X_validation,
+        y_validation,
+        scoring="f1",
+        n_repeats=5,
+        random_state=42,
+        n_jobs=-1,
+    )
     feature_importance = pd.DataFrame(
         {
-            "Feature": feature_names,
-            "Importance": random_forest.named_steps["classifier"].feature_importances_,
+            "Feature": X_validation.columns,
+            "Importance": permutation.importances_mean,
+            "Importance Std": permutation.importances_std,
         }
     ).sort_values("Importance", ascending=False)
     feature_importance.to_csv(OUTPUT_DIR / "feature_importance.csv", index=False)
     top_features = feature_importance.head(15).sort_values("Importance")
     fig, ax = plt.subplots(figsize=(8, 6))
-    ax.barh(top_features["Feature"], top_features["Importance"])
-    ax.set_xlabel("Random Forest impurity-based importance")
-    ax.set_title("Top Features (Training-Fitted Random Forest)")
+    ax.barh(
+        top_features["Feature"],
+        top_features["Importance"],
+        xerr=top_features["Importance Std"],
+    )
+    ax.set_xlabel("Mean decrease in validation F1 after permutation")
+    ax.set_title("Validation Permutation Importance (Random Forest)")
     fig.tight_layout()
     fig.savefig(OUTPUT_DIR / "feature_importance.png", dpi=200)
     plt.close(fig)
@@ -405,30 +595,7 @@ def train():
     test_results = {}
     roc_curves = {}
     for name, model in tuned_models.items():
-        if name == "Neural Network":
-            probabilities = model.predict_proba(X_test)[:, 1]
-            predictions = model.predict(X_test)
-            metrics = {
-                "accuracy": accuracy_score(y_test, predictions),
-                "precision": precision_score(y_test, predictions, zero_division=0),
-                "recall": recall_score(y_test, predictions, zero_division=0),
-                "f1": f1_score(y_test, predictions, zero_division=0),
-                "roc_auc": roc_auc_score(y_test, probabilities),
-            }
-            cm = confusion_matrix(y_test, predictions)
-            disp = ConfusionMatrixDisplay(
-                confusion_matrix=cm,
-                display_labels=["No purchase", "Purchase"],
-            )
-            fig, ax = plt.subplots(figsize=(6, 5))
-            disp.plot(ax=ax, cmap="Blues", values_format="d")
-            ax.set_title("Neural Network Confusion Matrix")
-            fig.tight_layout()
-            fig.savefig(OUTPUT_DIR / "neural_network_confusion_matrix.png", dpi=200)
-            plt.close(fig)
-            fpr, tpr, _ = roc_curve(y_test, probabilities)
-        else:
-            metrics, fpr, tpr = evaluate(name, model, X_test, y_test)
+        metrics, fpr, tpr = evaluate(name, model, X_test, y_test)
         test_results[name] = metrics
         roc_curves[name] = (fpr, tpr)
 
@@ -436,7 +603,7 @@ def train():
 
     comparison = pd.DataFrame(test_results).T
     comparison.index.name = "Model"
-    comparison.reset_index(inplace=True)
+    comparison = comparison.reset_index()
     comparison.to_csv(OUTPUT_DIR / "model_comparison.csv", index=False)
 
     fig, ax = plt.subplots(figsize=(8, 6))

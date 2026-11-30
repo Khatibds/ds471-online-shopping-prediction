@@ -1,32 +1,91 @@
 {
   "Logistic Regression": {
-    "best_params": {
-      "classifier__C": 0.01,
-      "classifier__solver": "lbfgs"
+    "search_grid": {
+      "C": [
+        0.01,
+        0.1,
+        1.0,
+        10.0
+      ],
+      "solver": [
+        "liblinear",
+        "lbfgs"
+      ]
     },
-    "best_cv_f1": 0.6706793852661894,
-    "mean_train_cv_f1": 0.670370525696101
+    "best_params": {
+      "C": 0.01,
+      "solver": "lbfgs"
+    },
+    "best_cv_f1": 0.6709514634381293,
+    "mean_train_cv_f1": 0.6709799271019764
   },
   "Random Forest": {
-    "best_params": {
-      "classifier__max_depth": null,
-      "classifier__min_samples_leaf": 1,
-      "classifier__n_estimators": 250
+    "search_grid": {
+      "n_estimators": [
+        250,
+        400
+      ],
+      "max_depth": [
+        8,
+        10,
+        12
+      ],
+      "min_samples_leaf": [
+        3,
+        5,
+        10
+      ]
     },
-    "best_cv_f1": 0.6937791135300145,
-    "mean_train_cv_f1": 0.9915621760122907
+    "best_params": {
+      "max_depth": 12,
+      "min_samples_leaf": 3,
+      "n_estimators": 250
+    },
+    "best_cv_f1": 0.6698778928417396,
+    "mean_train_cv_f1": 0.7604603901061835
   },
   "Neural Network": {
-    "architecture": "(64, 32)",
+    "search_grid": {
+      "hidden_layer_sizes": [
+        [
+          32
+        ],
+        [
+          64,
+          32
+        ]
+      ],
+      "alpha": [
+        0.001,
+        0.01
+      ],
+      "learning_rate_init": [
+        0.001,
+        0.005
+      ]
+    },
+    "best_params": {
+      "alpha": 0.001,
+      "hidden_layer_sizes": [
+        32
+      ],
+      "learning_rate_init": 0.001
+    },
+    "best_cv_f1": 0.6583514125869335,
+    "mean_train_cv_f1": 0.6745210666194722,
+    "architecture": [
+      32
+    ],
     "activation": "relu",
     "solver": "adam",
     "alpha": 0.001,
     "learning_rate": 0.001,
     "max_epochs": 100,
     "early_stopping_patience": 12,
-    "selected_epoch": 9,
-    "stopped_epoch": 21,
-    "best_validation_f1": 0.6406015037593985,
-    "selection": "best validation F1; patience-based early stopping"
+    "selected_epoch": 5,
+    "stopped_epoch": 17,
+    "best_validation_f1": 0.6565874730021598,
+    "selection": "three-fold training CV for architecture/alpha/learning rate; validation F1 for epoch selection",
+    "class_weighting": "balanced sample weights"
   }
 }
